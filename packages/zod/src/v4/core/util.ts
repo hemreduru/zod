@@ -330,7 +330,14 @@ export function nullish(input: any): boolean {
 
 export function cleanRegex(source: string): string {
   const start = source.startsWith("^") ? 1 : 0;
-  const end = source.endsWith("$") ? source.length - 1 : source.length;
+  let end = source.length;
+  if (source.endsWith("$")) {
+    let backslashes = 0;
+    for (let i = source.length - 2; i >= start && source.charCodeAt(i) === 92; i--) {
+      backslashes++;
+    }
+    if (backslashes % 2 === 0) end--;
+  }
   return source.slice(start, end);
 }
 

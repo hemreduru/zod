@@ -824,7 +824,7 @@ test("catch-all parts separated by literals match exactly what the public patter
   ];
   // the public pattern, and so the JSON Schema `pattern`, is unchanged
   expect(templates[0]!._zod.pattern.source).toBe("^[\\s\\S]{0,}\\.[\\s\\S]{0,}\\.com$");
-  expect(templates.slice(0, 6).every((t) => t._zod.matcher !== t._zod.pattern)).toBe(true);
+  expect(templates.every((t) => t._zod.matcher !== t._zod.pattern)).toBe(true);
 
   const tokens = ["a", ".", "-", "@", "!", ".com", "ab", "\\"];
   let inputs = [""];
@@ -840,6 +840,8 @@ test("catch-all parts separated by literals match exactly what the public patter
   expect(templates[0]!.safeParse("a.b.c.com").success).toBe(true);
   expect(templates[0]!.safeParse("a.com.com").success).toBe(true);
   expect(templates[0]!.safeParse("a.com").success).toBe(false);
+  expect(templates[6]!.safeParse("a$x.y").success).toBe(true);
+  expect(templates[6]!.safeParse("a[x.y").success).toBe(false);
 });
 
 test("catch-all parts separated by literals reject a backtracking payload in linear time", () => {
@@ -863,12 +865,87 @@ test("catch-all parts separated by literals reject a backtracking payload in lin
   }
 }, 120_000);
 
-test("an empty part does not hide a lone trailing backslash from the catch-all rewrite", () => {
+test("parts ending in an escaped dollar preserve the literal dollar", () => {
+  expect(z.core.util.cleanRegex("")).toBe("");
+  expect(z.core.util.cleanRegex("^")).toBe("");
+  expect(z.core.util.cleanRegex("$")).toBe("");
+  expect(z.core.util.cleanRegex("^$")).toBe("");
+  expect(z.core.util.cleanRegex("\\$")).toBe("\\$");
+  expect(z.core.util.cleanRegex("^\\$")).toBe("\\$");
+  expect(z.core.util.cleanRegex("^a\\$")).toBe("a\\$");
+  expect(z.core.util.cleanRegex("^a\\\\$")).toBe("a\\\\");
+  expect(z.core.util.cleanRegex("^a\\\\\\$")).toBe("a\\\\\\$");
+  expect(z.core.util.cleanRegex("^a$")).toBe("a");
+
+  const part = z.string().regex(/^a\$/);
+  expect(part.safeParse("a$zz").success).toBe(true);
+  const t = z.templateLiteral([part, z.string()]);
+  expect(t.safeParse("a$zz").success).toBe(true);
+  expect(t.safeParse("a[zz").success).toBe(false);
+  expect(z.toJSONSchema(t).pattern).toBe("^a\\$[\\s\\S]{0,}$");
+
   for (const empty of ["", z.templateLiteral([])]) {
     const schema = z.templateLiteral([z.string().regex(/a\$/), empty, z.string(), ".", z.string()]);
+    expect(schema._zod.matcher).not.toBe(schema._zod.pattern);
+    expect(schema.safeParse("a$.").success).toBe(true);
+    expect(schema.safeParse("a$x.y").success).toBe(true);
     expect(schema.safeParse("a[ xz.").success).toBe(false);
-    for (const s of ["a[ xz.", "a[ x.y", "a$.", "a.", "a\\x."]) {
+    for (const s of ["a[ xz.", "a[ x.y", "a$.", "a$x.y", "a.", "a\\x."]) {
       expect([s, schema.safeParse(s).success]).toEqual([s, schema._zod.pattern.test(s)]);
     }
   }
+
+  const trailingBackslashAnchor = z.templateLiteral([z.string().regex(/^a\\$/), z.string()]);
+  expect(trailingBackslashAnchor.safeParse("a\\zz").success).toBe(true);
+  expect(trailingBackslashAnchor.safeParse("a$zz").success).toBe(false);
+  expect(trailingBackslashAnchor.safeParse("a[zz").success).toBe(false);
+  expect(z.toJSONSchema(trailingBackslashAnchor).pattern).toBe("^a\\\\[\\s\\S]{0,}$");
+
+  const backslashAndEscapedDollar = z.templateLiteral([z.string().regex(/^a\\\$/), z.string()]);
+  expect(backslashAndEscapedDollar.safeParse("a\\$zz").success).toBe(true);
+  expect(backslashAndEscapedDollar.safeParse("a\\zz").success).toBe(false);
+  expect(z.toJSONSchema(backslashAndEscapedDollar).pattern).toBe("^a\\\\\\$[\\s\\S]{0,}$");
+
+  for (const regex of [/^\$/, /\$/]) {
+    const bareDollar = z.templateLiteral([z.string().regex(regex), z.string()]);
+    expect(bareDollar.safeParse("$x").success).toBe(true);
+    expect(bareDollar.safeParse("x").success).toBe(false);
+    expect(z.toJSONSchema(bareDollar).pattern).toBe("^\\$[\\s\\S]{0,}$");
+  }
+
+  const emptyAnchored = z.templateLiteral([z.string().regex(/^$/), "ok"]);
+  expect(emptyAnchored.safeParse("ok").success).toBe(true);
+  expect(emptyAnchored.safeParse("$ok").success).toBe(false);
+  expect(z.toJSONSchema(emptyAnchored).pattern).toBe("^ok$");
+
+  const optionalPart = z.templateLiteral([z.string().regex(/^a\$/).optional(), "!"]);
+  expect(optionalPart.safeParse("a$!").success).toBe(true);
+  expect(optionalPart.safeParse("!").success).toBe(true);
+  expect(optionalPart.safeParse("a!").success).toBe(false);
+
+  const nullablePart = z.templateLiteral([z.string().regex(/^a\$/).nullable(), "!"]);
+  expect(nullablePart.safeParse("a$!").success).toBe(true);
+  expect(nullablePart.safeParse("null!").success).toBe(true);
+  expect(nullablePart.safeParse("a|null!").success).toBe(false);
+
+  const unionPart = z.templateLiteral([z.union([z.string().regex(/^a\$/), z.literal("b")]), "!"]);
+  expect(unionPart.safeParse("a$!").success).toBe(true);
+  expect(unionPart.safeParse("b!").success).toBe(true);
+  expect(unionPart.safeParse("a|b!").success).toBe(false);
+
+  const wrappedTemplate = z.templateLiteral([z.string().regex(/^a\$/)]).optional();
+  expect(wrappedTemplate._zod.pattern?.source).toBe("^(a\\$)?$");
+  expect(wrappedTemplate._zod.pattern?.test("a$")).toBe(true);
+  expect(wrappedTemplate._zod.pattern?.test("")).toBe(true);
+  expect(wrappedTemplate._zod.pattern?.test("a")).toBe(false);
+  const wrappedNullable = z.templateLiteral([z.string().regex(/^a\$/)]).nullable();
+  expect(wrappedNullable._zod.pattern?.source).toBe("^(a\\$|null)$");
+  expect(wrappedNullable._zod.pattern?.test("a$")).toBe(true);
+  expect(wrappedNullable._zod.pattern?.test("null")).toBe(true);
+  expect(wrappedNullable._zod.pattern?.test("a|null")).toBe(false);
+  const wrappedUnion = z.union([z.templateLiteral([z.string().regex(/^a\$/)]), z.literal("b")]);
+  expect(wrappedUnion._zod.pattern?.source).toBe("^(a\\$|(b))$");
+  expect(wrappedUnion._zod.pattern?.test("a$")).toBe(true);
+  expect(wrappedUnion._zod.pattern?.test("b")).toBe(true);
+  expect(wrappedUnion._zod.pattern?.test("a|b")).toBe(false);
 });
